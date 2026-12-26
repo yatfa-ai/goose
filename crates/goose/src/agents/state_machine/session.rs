@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use anyhow::Result;
 use async_trait::async_trait;
 
+use crate::agents::session_hooks::fire_session_reset_hooks;
 use crate::agents::state_machine::effects::GooseEffect;
 use crate::agents::state_machine::tool_hooks::{fire_post_tool_hooks, fire_pre_tool_hooks};
 use crate::agents::state_machine::usage;
@@ -207,6 +208,7 @@ impl EffectHandler<Session, GooseEffect> for TurnRuntime<'_> {
             .apply_effects(session, effects, emit)
             .await?;
         fire_post_tool_hooks(self.hook_manager, self.tool_snapshot, session, effects).await;
+        fire_session_reset_hooks(self.hook_manager, session, effects).await;
         let mut turn_usage = self.usage.lock().unwrap();
         for effect in effects.iter() {
             if let Some(usage) = self.session_manager.usage(effect) {

@@ -11,7 +11,7 @@ use crate::agents::state_machine::{
 };
 use crate::conversation::message::Message;
 use crate::conversation::Conversation;
-use crate::session::Session;
+use crate::session::{Session, TodoState};
 
 pub struct StatusOperation {
     provider: Arc<dyn Provider>,
@@ -39,6 +39,9 @@ impl StatusOperation {
         let response = emit.message(response);
         yielded_with([
             Conversation::default().into(),
+            // The todo lives on the session, not in the conversation, so it would
+            // otherwise keep steering every later turn.
+            GooseEffect::extension_state(&TodoState::new(String::new()))?,
             command.into(),
             response.into(),
         ])

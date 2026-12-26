@@ -1,8 +1,10 @@
 use anyhow::Result;
 
+use crate::agents::execute_commands::parse_slash_command;
+use crate::agents::state_machine::{messages_since_kickoff, ConversationEffect, GooseEffect};
 use crate::agents::StateMachineServices;
 use crate::conversation::message::Message;
-use crate::hooks::{HookContext, HookEvent};
+use crate::hooks::{HookContext, HookEvent, HookManager, SessionStartSource};
 use crate::session::Session;
 
 const ENTRY_HOOK_NOTE_SCOPE: &str = "entry_hook";
@@ -33,6 +35,56 @@ fn is_user_prompt(message: &Message) -> bool {
     message.role == rmcp::model::Role::User && !message.is_tool_response()
 }
 
+/// Whether an earlier message shows that the session already fired its `startup`.
+/// This is persisted with the conversation, so a resumed session never starts twice.
+fn has_started(earlier: &[Message]) -> bool {
+    earlier.iter().any(|message| {
+        is_session_start_message(message) || (is_user_prompt(message) && message.is_user_visible())
+    })
+}
+
+/// Fires `SessionStart` once `/clear` or `/compact` has reset the conversation, unless
+/// this very turn started the session: its `startup` is then the only `SessionStart`.
+pub(crate) async fn fire_session_reset_hooks(
+    hook_manager: &HookManager,
+    session: &Session,
+    effects: &[GooseEffect],
+) {
+    let replaces_conversation = effects.iter().any(|effect| {
+        matches!(
+            effect,
+            GooseEffect::CompactConversation(_)
+                | GooseEffect::Conversation(ConversationEffect::ReplaceConversation(_))
+        )
+    });
+    if !replaces_conversation || !hook_manager.has_hooks(HookEvent::SessionStart) {
+        return;
+    }
+    let Some(conversation) = session.conversation.as_ref() else {
+        return;
+    };
+    let Ok(turn) = messages_since_kickoff(conversation) else {
+        return;
+    };
+    let kickoff = turn[0].as_concat_text();
+    let source = match parse_slash_command(&kickoff).map(|parsed| parsed.command) {
+        Some("clear") => SessionStartSource::Clear,
+        Some("compact" | "summarize") => SessionStartSource::Compact,
+        _ => return,
+    };
+    if !has_started(&conversation.messages()[..conversation.len() - turn.len()]) {
+        return;
+    }
+    hook_manager
+        .emit(
+            HookEvent::SessionStart,
+            HookContext::new(HookEvent::SessionStart, &session.id)
+                .with_working_dir(session.working_dir.to_string_lossy())
+                .with_session_start_source(source),
+        )
+        .await;
+}
+
 impl StateMachineServices {
     /// Emit a lifecycle hook event with no extra context. Useful for events
     /// that have no matcher (e.g. `SessionStart`, `SessionEnd`).
@@ -48,13 +100,28 @@ impl StateMachineServices {
     /// Fires `SessionStart` for a client opening the session and returns the hooks'
     /// banners, which the client shows before the first prompt.
     pub async fn emit_session_start(&self, session_id: &str) -> Result<Vec<String>> {
+        self.emit_session_start_with_source(session_id, SessionStartSource::Startup)
+            .await
+    }
+
+    /// Fires `SessionStart` for a client that reset the session without a turn.
+    /// Records it like a client opening the session, so the next turn does not mistake
+    /// the emptied conversation for a new session and fire `startup` again.
+    pub async fn emit_session_start_with_source(
+        &self,
+        session_id: &str,
+        source: SessionStartSource,
+    ) -> Result<Vec<String>> {
         let event = HookEvent::SessionStart;
         if !self.hook_manager.has_hooks(event) {
             return Ok(Vec::new());
         }
         let banners = self
             .hook_manager
-            .emit_collecting_banners(event, HookContext::new(event, session_id))
+            .emit_collecting_banners(
+                event,
+                HookContext::new(event, session_id).with_session_start_source(source),
+            )
             .await;
         self.session_manager
             .add_message(session_id, &session_start_message(&banners))
@@ -79,15 +146,13 @@ impl StateMachineServices {
         if !is_user_prompt(prompt) {
             return Ok(());
         }
-        if !earlier.iter().any(|message| {
-            is_session_start_message(message)
-                || (is_user_prompt(message) && message.is_user_visible())
-        }) {
+        if !has_started(earlier) {
             self.hook_manager
                 .emit(
                     HookEvent::SessionStart,
                     HookContext::new(HookEvent::SessionStart, session_id)
-                        .with_working_dir(session.working_dir.to_string_lossy()),
+                        .with_working_dir(session.working_dir.to_string_lossy())
+                        .with_session_start_source(SessionStartSource::Startup),
                 )
                 .await;
         }
