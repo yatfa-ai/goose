@@ -26,7 +26,7 @@ pub use oi_kit_context_management::DEFAULT_COMPACTION_THRESHOLD;
 
 /// Starts compaction with headroom below OpenAI's long-context price tier
 /// (above 272k input tokens). This is not a maximum request size.
-pub const DEFAULT_AUTO_COMPACT_TOKEN_LIMIT: usize = 225_000;
+pub const DEFAULT_AUTO_COMPACT_TOKEN_LIMIT: usize = 800_000;
 
 pub(crate) const TOOLCALL_SUMMARIZATION_BATCH_SIZE: usize = 10;
 
