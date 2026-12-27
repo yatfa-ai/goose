@@ -3,14 +3,14 @@ use crate::agents::platform_extensions::PlatformExtension;
 use crate::agents::state_machine::DELEGATED_META_KEY;
 use crate::agents::tool_execution::ToolCallContext;
 use crate::config::paths::Paths;
-use crate::config::{resolve_extensions_for_new_session, Config, GooseMode};
+use crate::config::{resolve_extensions_for_new_session, Config};
 use crate::conversation::message::Message;
 use crate::providers;
 use crate::recipe::build_recipe::build_recipe_from_template;
 use crate::recipe::local_recipes::load_local_recipe_file;
 use crate::recipe::{Recipe, RecipeParameter, Response, Settings, RECIPE_FILE_EXTENSIONS};
 use crate::session::extension_data::{EnabledExtensionsState, ExtensionData, ExtensionState};
-use crate::session::{Session, SessionType};
+use crate::session::{spend_name, Session, SessionType};
 use crate::sources::parse_frontmatter;
 use crate::utils::safe_truncate;
 use anyhow::Result;
@@ -411,40 +411,36 @@ impl SummonClient {
     async fn create_subagent_session(
         &self,
         working_dir: &Path,
-        parent_session_id: &str,
+        parent: &Session,
         name: String,
-    ) -> Result<crate::session::Session, String> {
-        let goose_mode = if parent_session_id.is_empty() {
-            GooseMode::Auto
-        } else {
-            self.context
-                .session_manager
-                .get_session(parent_session_id, false)
+    ) -> Result<Session, String> {
+        let session_manager = &self.context.session_manager;
+        let stamp = spend_name::subagent_stamp(parent);
+        let mut repeat = 0;
+        let session = loop {
+            let id = spend_name::numbered(&stamp, repeat);
+            match session_manager
+                .create_session_with_id(
+                    &id,
+                    working_dir.to_path_buf(),
+                    name.clone(),
+                    SessionType::SubAgent,
+                    parent.goose_mode,
+                )
                 .await
-                .map_err(|e| format!("Failed to read the parent session: {}", e))?
-                .goose_mode
+            {
+                Ok(session) => break session,
+                Err(_) if session_manager.get_session(&id, false).await.is_ok() => repeat += 1,
+                Err(e) => return Err(format!("Failed to create subagent session: {}", e)),
+            }
         };
-        let session = self
-            .context
-            .session_manager
-            .create_session(
-                working_dir.to_path_buf(),
-                name,
-                SessionType::SubAgent,
-                goose_mode,
-            )
-            .await
-            .map_err(|e| format!("Failed to create subagent session: {}", e))?;
 
-        if !parent_session_id.is_empty() {
-            self.context
-                .session_manager
-                .update(&session.id)
-                .parent_session_id(Some(parent_session_id.to_string()))
-                .apply()
-                .await
-                .map_err(|e| format!("Failed to link subagent to parent session: {}", e))?;
-        }
+        session_manager
+            .update(&session.id)
+            .parent_session_id(Some(parent.id.clone()))
+            .apply()
+            .await
+            .map_err(|e| format!("Failed to link subagent to parent session: {}", e))?;
 
         Ok(session)
     }
@@ -980,7 +976,7 @@ impl SummonClient {
         let child = self
             .create_subagent_session(
                 &subagent_config.working_dir,
-                &parent.id,
+                parent,
                 "Delegated task".to_string(),
             )
             .await?;
@@ -1537,6 +1533,7 @@ fn resolve_working_dir(parent_dir: &Path, requested: &str) -> Result<PathBuf, an
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::GooseMode;
     use crate::conversation::message::MessageContent;
     use serial_test::serial;
     use std::collections::{HashMap, HashSet};

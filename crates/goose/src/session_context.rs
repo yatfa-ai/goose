@@ -70,7 +70,8 @@ fn session_id_request_builder_with_header_name(
         request.headers_mut().remove(&session_header);
 
         if let Some(session_id) = current_session_id() {
-            let value = HeaderValue::from_str(&session_id)?;
+            let spend_name = crate::session::spend_name::current(&session_id);
+            let value = HeaderValue::from_str(spend_name.as_deref().unwrap_or(&session_id))?;
             request.headers_mut().insert(session_header, value);
         }
 

@@ -747,6 +747,7 @@ impl StateMachineServices {
 
     async fn release(&self, session_id: &str) {
         self.runtime.forget(session_id);
+        crate::session::spend_name::deactivate(session_id);
         self.session_manager
             .action_required()
             .forget_forwarded_from(session_id);
@@ -1113,6 +1114,7 @@ impl StateMachineServices {
             .add_message(&session_config.id, &user_message)
             .await?;
         self.emit_hooks_for_saved_prompt(&session_config.id).await?;
+        crate::session::spend_name::activate(&session_manager, &session_id).await?;
 
         if !self.disable_session_naming {
             let provider = self.provider(&session_config.id).await?;
@@ -1183,6 +1185,7 @@ impl StateMachineServices {
         for request in pending_confirmations {
             turn_guard.state().register_request(request.id);
         }
+        crate::session::spend_name::activate(&self.session_manager, &session_config.id).await?;
         Ok(Some(self.turn(
             session_config,
             cancel,

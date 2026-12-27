@@ -1182,6 +1182,15 @@ impl CliSession {
             return Ok(());
         }
 
+        let session = self
+            .services
+            .session_manager
+            .get_session(&self.session_id, false)
+            .await?;
+        goose::session::SpendName::after_clear(&session)
+            .save(&self.services.session_manager)
+            .await?;
+
         self.services
             .emit_session_start_with_source(
                 &self.session_id,

@@ -11,7 +11,7 @@ use crate::agents::state_machine::{
 };
 use crate::conversation::message::Message;
 use crate::conversation::Conversation;
-use crate::session::{Session, TodoState};
+use crate::session::{Session, SpendName, TodoState};
 
 pub struct StatusOperation {
     provider: Arc<dyn Provider>,
@@ -26,7 +26,11 @@ impl StatusOperation {
         }
     }
 
-    fn clear(conversation: &Conversation, emit: &Emitter) -> Result<OperationResult<GooseEffect>> {
+    fn clear(
+        session: &Session,
+        conversation: &Conversation,
+        emit: &Emitter,
+    ) -> Result<OperationResult<GooseEffect>> {
         let command = messages_since_kickoff(conversation)?
             .first()
             .cloned()
@@ -42,6 +46,7 @@ impl StatusOperation {
             // The todo lives on the session, not in the conversation, so it would
             // otherwise keep steering every later turn.
             GooseEffect::extension_state(&TodoState::new(String::new()))?,
+            GooseEffect::extension_state(&SpendName::after_clear(session))?,
             command.into(),
             response.into(),
         ])
@@ -127,7 +132,9 @@ impl Operation<Session, GooseEffect> for StatusOperation {
             commands.push(Command::new(
                 "clear",
                 "Clear the conversation history",
-                |call| Box::pin(async move { Self::clear(call.conversation, call.emit) }),
+                |call| {
+                    Box::pin(async move { Self::clear(call.session, call.conversation, call.emit) })
+                },
             ));
         }
         Ok(commands)

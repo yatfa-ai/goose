@@ -1109,8 +1109,15 @@ fn extension_display_name(name: &str) -> &str {
     }
 }
 
+fn short_subagent_id(subagent_id: &str) -> &str {
+    match subagent_id.rsplit_once("-sub-") {
+        Some((_, started)) => started,
+        None => subagent_id.rsplit('_').next().unwrap_or(subagent_id),
+    }
+}
+
 pub fn format_subagent_tool_call_message(subagent_id: &str, tool_name: &str) -> String {
-    let short_id = subagent_id.rsplit('_').next().unwrap_or(subagent_id);
+    let short_id = short_subagent_id(subagent_id);
     let parts = ToolNameParts::from(tool_name);
 
     match parts.extension_name {
@@ -1157,7 +1164,7 @@ pub fn render_subagent_tool_call(
 }
 
 fn render_subagent_tool_graph(subagent_id: &str, tool_name: &str, tool_graph: &[Value]) {
-    let short_id = subagent_id.rsplit('_').next().unwrap_or(subagent_id);
+    let short_id = short_subagent_id(subagent_id);
     let count = tool_graph.len();
     let plural = if count == 1 { "" } else { "s" };
     emitln!();

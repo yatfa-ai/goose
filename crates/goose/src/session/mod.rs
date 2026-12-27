@@ -8,6 +8,7 @@ mod last_message_snippet;
 mod legacy;
 pub mod session_manager;
 mod session_naming;
+pub(crate) mod spend_name;
 
 pub use diagnostics::{
     config_path, generate_diagnostics, get_system_info, latest_llm_log_path, read_capped,
@@ -25,3 +26,4 @@ pub use extension_data::{
 pub use session_manager::{
     Session, SessionInsights, SessionManager, SessionNameUpdate, SessionType, SessionUpdateBuilder,
 };
+pub use spend_name::SpendName;
