@@ -102,6 +102,10 @@ pub(crate) fn current(session_id: &str) -> Option<String> {
     CURRENT.lock().unwrap().get(session_id).cloned()
 }
 
+pub(crate) fn current_or_id(session_id: &str) -> String {
+    current(session_id).unwrap_or_else(|| session_id.to_string())
+}
+
 pub(crate) fn subagent_stamp(parent: &Session) -> String {
     stamp(&format!("{}-sub", session_label(parent)), Utc::now())
 }
