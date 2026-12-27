@@ -128,8 +128,11 @@ fn session_label(session: &Session) -> String {
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
-        .join("-");
-    let label = label[..label.len().min(MAX_NAME_LEN)].trim_end_matches('-');
+        .join("-")
+        .chars()
+        .take(MAX_NAME_LEN)
+        .collect::<String>();
+    let label = label.trim_end_matches('-');
     if label.is_empty() {
         UNNAMED.to_string()
     } else {
