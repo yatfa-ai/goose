@@ -823,6 +823,17 @@ impl<C: ExtensionSpec> ExtensionManager<C> {
         result
     }
 
+    /// Makes the next lease ask the running servers for their tools again, for servers
+    /// that never announce a change.
+    pub async fn refresh_tools(&self, scope_id: &str) {
+        let scopes = self.scopes.lock().await;
+        for slot in scopes.get(scope_id).into_iter().flat_map(IndexMap::values) {
+            if let Some(Runtime::Running(extension)) = slot.runtime.get() {
+                extension.tools_version.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+
     /// Processes stop once no lease holds them.
     pub async fn release(&self, session_id: &str) {
         let mut scopes = self.scopes.lock().await;

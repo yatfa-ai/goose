@@ -9,6 +9,7 @@ use crate::agents::state_machine::{
     messages_since_kickoff, yielded_with, Command, ConversationEffect, Emitter, GooseEffect,
     Operation, OperationResult,
 };
+use crate::agents::StateMachineServices;
 use crate::conversation::message::Message;
 use crate::conversation::Conversation;
 use crate::session::{Session, SpendName, TodoState};
@@ -16,17 +17,24 @@ use crate::session::{Session, SpendName, TodoState};
 pub struct StatusOperation {
     provider: Arc<dyn Provider>,
     model_config: ModelConfig,
+    services: Arc<StateMachineServices>,
 }
 
 impl StatusOperation {
-    pub fn new(provider: Arc<dyn Provider>, model_config: ModelConfig) -> Self {
+    pub fn new(
+        provider: Arc<dyn Provider>,
+        model_config: ModelConfig,
+        services: Arc<StateMachineServices>,
+    ) -> Self {
         Self {
             provider,
             model_config,
+            services,
         }
     }
 
-    fn clear(
+    async fn clear(
+        &self,
         session: &Session,
         conversation: &Conversation,
         emit: &Emitter,
@@ -39,6 +47,10 @@ impl StatusOperation {
         let response = Message::assistant()
             .with_text("Conversation cleared")
             .with_visibility(true, false);
+        self.services
+            .extension_manager
+            .refresh_tools(&session.id)
+            .await;
         let command = emit.message(command);
         let response = emit.message(response);
         yielded_with([
@@ -132,9 +144,7 @@ impl Operation<Session, GooseEffect> for StatusOperation {
             commands.push(Command::new(
                 "clear",
                 "Clear the conversation history",
-                |call| {
-                    Box::pin(async move { Self::clear(call.session, call.conversation, call.emit) })
-                },
+                move |call| Box::pin(self.clear(call.session, call.conversation, call.emit)),
             ));
         }
         Ok(commands)

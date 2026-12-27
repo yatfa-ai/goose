@@ -1190,6 +1190,10 @@ impl CliSession {
         goose::session::SpendName::after_clear(&session)
             .save(&self.services.session_manager)
             .await?;
+        self.services
+            .extension_manager
+            .refresh_tools(&self.session_id)
+            .await;
 
         self.services
             .emit_session_start_with_source(
