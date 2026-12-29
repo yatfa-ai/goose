@@ -7,7 +7,6 @@ pub mod tree;
 
 use crate::agents::platform_extensions::PlatformExtension;
 use crate::agents::ToolCallContext;
-use crate::session::spend_name;
 use anyhow::Result;
 use async_trait::async_trait;
 use edit::{EditTools, FileEditParams, FileWriteParams};
@@ -211,7 +210,7 @@ impl PlatformExtension for DeveloperClient {
                     .shell_with_cwd_and_emitter(
                         params,
                         working_dir,
-                        Some(&spend_name::current_or_id(&ctx.session_id)),
+                        Some(&ctx.session_id),
                         ctx.notification_emitter().cloned(),
                         cancel_token,
                     )

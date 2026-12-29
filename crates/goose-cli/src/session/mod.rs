@@ -278,6 +278,9 @@ pub struct CliSession {
     /// appears to stall whenever the operator takes over. `None` without
     /// serve-on-run.
     pane_turns: Option<goose::acp::PaneTurnPublisher>,
+    /// Shared with the run-side ACP server, whose clients can replace the session.
+    /// `None` without serve-on-run.
+    live: Option<Arc<goose::acp::LiveSession>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -364,6 +367,7 @@ impl CliSession {
             loading_announced: false,
             acp_turn_rx: None,
             pane_turns: None,
+            live: None,
         }
     }
 
@@ -375,9 +379,33 @@ impl CliSession {
         &mut self,
         turns: tokio::sync::mpsc::UnboundedReceiver<goose::acp::AcpTurnEvent>,
         pane_turns: goose::acp::PaneTurnPublisher,
+        live: Arc<goose::acp::LiveSession>,
     ) {
         self.acp_turn_rx = Some(turns);
         self.pane_turns = Some(pane_turns);
+        // A client's `/clear` must not race the loader, which works on the first session.
+        if let Ok(loading) = live.switching.clone().try_lock_owned() {
+            self.extension_loading = self.extension_loading.take().map(|loader| {
+                AbortOnDropHandle::new(tokio::spawn(async move {
+                    let _loading = loading;
+                    loader.await?
+                }))
+            });
+        }
+        self.live = Some(live);
+    }
+
+    /// Moves to the session a client started with `/clear`, waiting for one under way.
+    async fn follow_live_session(&mut self) {
+        let Some(live) = &self.live else {
+            return;
+        };
+        let _settled = live.switching.lock().await;
+        let live_id = live.id();
+        if live_id != self.session_id {
+            self.session_id = live_id;
+            self.messages.clear();
+        }
     }
 
     /// A send failure means nobody is attached, which is the ordinary case for
@@ -639,6 +667,9 @@ impl CliSession {
 
         let result = self.run_interactive(prompt).await;
 
+        if let Some(live) = &self.live {
+            self.session_id = live.id();
+        }
         self.services
             .emit_hook(goose::hooks::HookEvent::SessionEnd, &self.session_id)
             .await;
@@ -750,6 +781,7 @@ impl CliSession {
         // The REPL's loading gate: every command, including future ones, waits
         // here until background extension loading has finished.
         self.ensure_extensions_loaded(true).await?;
+        self.follow_live_session().await;
         match input {
             InputResult::Message(content) => {
                 self.handle_message_input(&content, history, editor).await?;
@@ -799,7 +831,11 @@ impl CliSession {
             }
             InputResult::Clear => {
                 history.save(editor);
-                self.handle_clear().await?;
+                if self.live.is_some() {
+                    self.handle_new().await?;
+                } else {
+                    self.handle_clear().await?;
+                }
             }
             InputResult::New => {
                 history.save(editor);
@@ -1172,36 +1208,6 @@ impl CliSession {
             return Ok(());
         }
 
-        if let Err(e) = goose::session::TodoState::clear_for_session(
-            &self.services.session_manager,
-            &self.session_id,
-        )
-        .await
-        {
-            output::render_error(&format!("Failed to clear todo list: {}", e));
-            return Ok(());
-        }
-
-        let session = self
-            .services
-            .session_manager
-            .get_session(&self.session_id, false)
-            .await?;
-        goose::session::SpendName::after_clear(&session)
-            .save(&self.services.session_manager)
-            .await?;
-        self.services
-            .extension_manager
-            .refresh_tools(&self.session_id)
-            .await;
-
-        self.services
-            .emit_session_start_with_source(
-                &self.session_id,
-                goose::hooks::SessionStartSource::Clear,
-            )
-            .await?;
-
         self.messages.clear();
         tracing::info!("Chat context cleared by user.");
         output::render_message(
@@ -1221,61 +1227,34 @@ impl CliSession {
             return Ok(());
         }
 
-        // The background loader pins the session id it was spawned with, and the
-        // handle_input gate has already drained it, so extensions can be torn
-        // down and re-added under a new session id without racing an in-flight
-        // load.
-
-        let new_session_id = match self.prepare_successor_session().await {
-            Ok(id) => id,
-            Err(e) => {
-                output::render_error(&format!("Failed to start a new session: {}", e));
-                return Ok(());
-            }
-        };
-
         let has_extensions = !self
             .services
             .extension_manager
             .get_extension_configs(&self.session_id)
             .await?
             .is_empty();
-
-        self.services
-            .emit_hook(goose::hooks::HookEvent::SessionEnd, &self.session_id)
-            .await;
-
-        self.services.release_session(&self.session_id).await;
-
-        self.session_id = new_session_id;
-        self.messages.clear();
-
-        let mode = self
-            .services
-            .session_manager
-            .get_session(&self.session_id, false)
-            .await?
-            .goose_mode;
-        if let Err(e) = self
-            .services
-            .update_goose_mode(mode, &self.session_id)
-            .await
-        {
-            output::render_error(&format!("Failed to apply the current mode: {}", e));
-        }
-
         if has_extensions {
             output::goose_mode_message("Restarting extensions for the new session...");
         }
 
+        // The background loader pins the session id it was spawned with, and the
+        // handle_input gate has already drained it, so extensions can be torn
+        // down and re-added under a new session id without racing an in-flight
+        // load.
+        let started =
+            match start_new_session(&self.services, &self.session_id, self.live.as_deref()).await {
+                Ok(started) => started,
+                Err(e) => {
+                    output::render_error(&format!("Failed to start a new session: {}", e));
+                    return Ok(());
+                }
+            };
+
+        self.session_id = started.id;
+        self.messages.clear();
+
         let mut unavailable = Vec::new();
-        for result in self
-            .services
-            .current_tools(&self.session_id)
-            .await?
-            .start()
-            .await
-        {
+        for result in started.extensions {
             if let Some(error) = result.error {
                 output::render_extension_error(&result.name, &error);
                 unavailable.push(result.name);
@@ -1295,23 +1274,6 @@ impl CliSession {
         }
         output::render_message(&Message::assistant().with_text(started), self.debug);
         Ok(())
-    }
-
-    async fn prepare_successor_session(&self) -> Result<String> {
-        let session_manager = &self.services.session_manager;
-        let old_session = session_manager.get_session(&self.session_id, false).await?;
-        let new_session_id =
-            create_successor_session(session_manager, &old_session, old_session.goose_mode).await?;
-        let extensions = self
-            .services
-            .extension_manager
-            .get_extension_configs(&self.session_id)
-            .await?;
-        self.services
-            .session_manager
-            .update_enabled_extensions(&new_session_id, |selected| *selected = extensions)
-            .await?;
-        Ok(new_session_id)
     }
 
     async fn handle_load_skills(&mut self, names: &[String]) -> Result<()> {
@@ -2164,19 +2126,99 @@ pub(crate) async fn session_provider(
     services.providers.provider_for(&session).await
 }
 
+pub(crate) struct StartedSession {
+    pub id: String,
+    pub extensions: Vec<goose::agents::ExtensionLoadResult>,
+}
+
+/// Leaves `old_id` as it is and moves the run to an empty session with the same setup.
+pub(crate) async fn start_new_session(
+    services: &Arc<StateMachineServices>,
+    old_id: &str,
+    live: Option<&goose::acp::LiveSession>,
+) -> Result<StartedSession> {
+    let _switching = match live {
+        Some(live) => {
+            let switching = live.switching.lock().await;
+            anyhow::ensure!(live.id() == old_id, "session {old_id} was already cleared");
+            Some(switching)
+        }
+        None => None,
+    };
+    let _no_turn = services.reserve_turn(old_id)?;
+    let id = prepare_successor_session(services, old_id).await?;
+
+    services
+        .emit_hook(goose::hooks::HookEvent::SessionEnd, old_id)
+        .await;
+    if live.is_some() {
+        services.attach_connections_of(old_id, &id).await;
+    }
+    services.release_session(old_id).await;
+
+    let mode = services
+        .session_manager
+        .get_session(&id, false)
+        .await?
+        .goose_mode;
+    if let Err(e) = services.update_goose_mode(mode, &id).await {
+        tracing::error!("Failed to apply the current mode: {}", e);
+    }
+    let extensions = services.current_tools(&id).await?.start().await;
+
+    if let Some(live) = live {
+        live.replace(id.clone());
+        services
+            .emit_session_start_with_source(&id, goose::hooks::SessionStartSource::Clear)
+            .await?;
+    }
+    Ok(StartedSession { id, extensions })
+}
+
+async fn prepare_successor_session(
+    services: &StateMachineServices,
+    old_id: &str,
+) -> Result<String> {
+    let session_manager = &services.session_manager;
+    let old_session = session_manager.get_session(old_id, false).await?;
+    let new_session_id =
+        create_successor_session(session_manager, &old_session, old_session.goose_mode).await?;
+    let extensions = services
+        .extension_manager
+        .get_extension_configs(old_id)
+        .await?;
+    session_manager
+        .update_enabled_extensions(&new_session_id, |selected| *selected = extensions)
+        .await?;
+    Ok(new_session_id)
+}
+
 async fn create_successor_session(
     session_manager: &SessionManager,
     old_session: &goose::session::Session,
     goose_mode: GooseMode,
 ) -> Result<String> {
-    let new_session = session_manager
-        .create_session(
-            old_session.working_dir.clone(),
-            "CLI Session".to_string(),
-            old_session.session_type,
-            goose_mode,
-        )
-        .await?;
+    let working_dir = old_session.working_dir.clone();
+    let session_type = old_session.session_type;
+    let new_session = if old_session.user_set_name {
+        session_manager
+            .create_named_session(
+                working_dir,
+                old_session.name.clone(),
+                session_type,
+                goose_mode,
+            )
+            .await?
+    } else {
+        session_manager
+            .create_session(
+                working_dir,
+                "CLI Session".to_string(),
+                session_type,
+                goose_mode,
+            )
+            .await?
+    };
 
     let mut builder = session_manager
         .update(&new_session.id)

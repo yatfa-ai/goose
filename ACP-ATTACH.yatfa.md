@@ -53,6 +53,12 @@ surface, and it buys the *live* view only — a transcript built from events is 
 it. If the interactive CLI ever becomes an ACP client itself (discussion #7697), this stops
 existing as a separate problem and becomes #10130.
 
+**5. `/clear` starts a new session.** With the socket on, `/clear` from either door does what
+upstream's `/new` does: the old session stays in the database untouched and the run moves to a new
+one. The `session/prompt` response carries the new id in `_meta.sessionId`, `session/list` moves
+`_meta.live` to it, and a prompt sent to the old id is refused. A client that cached the session id
+has to follow. While a turn is running, `/clear` is refused.
+
 ## What you get with which subset
 
 | Have | A program can | A human attached to the pane sees |

@@ -649,6 +649,13 @@ impl StateMachineServices {
         self.evict(evicted).await;
     }
 
+    /// Opens `to` for every connection that has `from` open.
+    pub async fn attach_connections_of(&self, from: &str, to: &str) {
+        for (connection, attachment) in self.runtime.connections(from) {
+            self.attach_session(to, connection, attachment).await;
+        }
+    }
+
     /// Closes the session for one connection; the session is released when that was the
     /// last one. Returns whether it was.
     pub async fn detach_session(&self, session_id: &str, connection: u64) -> bool {
@@ -729,6 +736,14 @@ impl StateMachineServices {
         self.runtime.confirmations.tracks(session_id)
     }
 
+    /// Keeps turns off the session until dropped; fails while one is running.
+    pub fn reserve_turn(&self, session_id: &str) -> Result<impl Drop + Send + use<>> {
+        self.runtime
+            .confirmations
+            .session(session_id)
+            .try_start_turn()
+    }
+
     /// Stops the session's extensions, drops its provider and everything the runtime
     /// keeps for it, and cancels its run. Connections that had it open attach again on
     /// their next request.
@@ -747,7 +762,6 @@ impl StateMachineServices {
 
     async fn release(&self, session_id: &str) {
         self.runtime.forget(session_id);
-        crate::session::spend_name::deactivate(session_id);
         self.session_manager
             .action_required()
             .forget_forwarded_from(session_id);
@@ -1114,7 +1128,6 @@ impl StateMachineServices {
             .add_message(&session_config.id, &user_message)
             .await?;
         self.emit_hooks_for_saved_prompt(&session_config.id).await?;
-        crate::session::spend_name::activate(&session_manager, &session_id).await?;
 
         if !self.disable_session_naming {
             let provider = self.provider(&session_config.id).await?;
@@ -1185,7 +1198,6 @@ impl StateMachineServices {
         for request in pending_confirmations {
             turn_guard.state().register_request(request.id);
         }
-        crate::session::spend_name::activate(&self.session_manager, &session_config.id).await?;
         Ok(Some(self.turn(
             session_config,
             cancel,

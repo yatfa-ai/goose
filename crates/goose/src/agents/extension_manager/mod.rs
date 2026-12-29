@@ -331,10 +331,6 @@ impl ExtensionManager {
             .map_err(|error| ExtensionError::SetupError(error.to_string()))
     }
 
-    pub async fn refresh_tools(&self, session_id: &str) {
-        self.runtime.refresh_tools(session_id).await;
-    }
-
     /// Processes stop once no lease holds them.
     pub async fn release(&self, session_id: &str) {
         self.runtime.release(session_id).await;

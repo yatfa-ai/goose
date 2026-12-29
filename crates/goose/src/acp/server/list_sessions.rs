@@ -266,7 +266,8 @@ impl AcpConnection {
         let Some(live_run) = &self.live_run else {
             return;
         };
-        let live = live_run.session_id.as_str();
+        let live = live_run.session.id();
+        let live = live.as_str();
 
         if let Some(listed) = session_infos
             .iter_mut()

@@ -915,8 +915,8 @@ pub async fn try_build_session(session_config: SessionBuilderConfig) -> anyhow::
     #[cfg(feature = "acp-http")]
     let mut session = session;
     #[cfg(feature = "acp-http")]
-    if let Some((turns, pane_turns)) = serve_acp_on_run(&live_services, &session_id).await {
-        session.serve_acp_turns(turns, pane_turns);
+    if let Some((turns, pane_turns, live)) = serve_acp_on_run(&live_services, &session_id).await {
+        session.serve_acp_turns(turns, pane_turns, live);
     }
 
     if !session_config.quiet {
@@ -941,7 +941,8 @@ pub async fn try_build_session(session_config: SessionBuilderConfig) -> anyhow::
 /// one container.
 ///
 /// Returns the channels that carry turns between the pane and the clients: ACP
-/// turns the pane renders, and the turns the pane publishes.
+/// turns the pane renders, and the turns the pane publishes. With them comes the live
+/// session, which either side can replace.
 #[cfg(feature = "acp-http")]
 async fn serve_acp_on_run(
     services: &Arc<StateMachineServices>,
@@ -949,10 +950,11 @@ async fn serve_acp_on_run(
 ) -> Option<(
     tokio::sync::mpsc::UnboundedReceiver<goose::acp::AcpTurnEvent>,
     goose::acp::PaneTurnPublisher,
+    Arc<goose::acp::LiveSession>,
 )> {
     use goose::acp::server::AcpBuiltinSelection;
     use goose::acp::server_factory::{AcpServer, AcpServerFactoryConfig};
-    use goose::acp::{LiveRun, LiveRunLink};
+    use goose::acp::{LiveRun, LiveRunLink, LiveSession};
     use goose::agents::extension_manager::client_context;
     use goose::agents::Attachment;
     use goose::config::paths::Paths;
@@ -980,6 +982,20 @@ async fn serve_acp_on_run(
         )
         .await;
 
+    let live = Arc::new(LiveSession::new(session_id.to_string()));
+    let start_new_session: goose::acp::StartNewSession = Arc::new({
+        let services = Arc::clone(services);
+        let live = Arc::clone(&live);
+        move || {
+            let services = Arc::clone(&services);
+            let live = Arc::clone(&live);
+            Box::pin(async move {
+                let started = super::start_new_session(&services, &live.id(), Some(&live)).await?;
+                Ok(started.id)
+            })
+        }
+    });
+
     let (turn_tap, turns) = tokio::sync::mpsc::unbounded_channel();
     // Bounded: a client that cannot keep up with a live view loses the oldest
     // events and is told so, rather than growing a queue behind the render loop.
@@ -997,7 +1013,8 @@ async fn serve_acp_on_run(
         LiveRun {
             services: Arc::clone(services),
             link: LiveRunLink {
-                session_id: session_id.to_string(),
+                session: Arc::clone(&live),
+                start_new_session,
                 turn_tap,
                 pane_turns: pane_turns.clone(),
             },
@@ -1029,7 +1046,7 @@ async fn serve_acp_on_run(
         .await;
     });
 
-    Some((turns, pane_turns))
+    Some((turns, pane_turns, live))
 }
 
 pub fn is_provider_unavailable_error(e: &anyhow::Error) -> bool {

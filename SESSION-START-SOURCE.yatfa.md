@@ -54,7 +54,8 @@ Three pieces, all small:
    current shape and a consumer that ignores the field sees no change.
 
 2. **`/clear` and `/compact` emit `SessionStart`** — from the agent's command handlers, so a
-   programmatically-delivered command counts, and from the CLI's own clear handler.
+   programmatically-delivered command counts. The CLI's own clear handler is upstream's and
+   emits nothing.
 
 3. **`SessionStart` fires exactly once per session, and the first one is always `startup`.**
    This is the load-bearing part, and it cuts in two directions.
@@ -81,7 +82,11 @@ with no consumer is surface without benefit. Adding it later is additive.
 Diff shape: one new enum and one optional field in `crates/goose/src/hooks/mod.rs`, the
 once-per-session guard and the reset emit in `crates/goose/src/agents/session_hooks.rs`, called
 from the run loop's effect handler in `crates/goose/src/agents/state_machine/session.rs`, and one
-call in the CLI's own clear handler, `crates/goose-cli/src/session/mod.rs`.
+call in `start_new_session`, `crates/goose-cli/src/session/mod.rs`.
+
+With `GOOSE_RUN_SERVE_ACP_PORT` set, `/clear` starts a new session instead of emptying the old one
+(see [ACP-ATTACH.yatfa.md](ACP-ATTACH.yatfa.md)). The old session gets `SessionEnd`, and the new
+one gets a single `SessionStart` with `source: clear`, never `startup`: the process did not restart.
 
 ## What a maintainer would need to accept
 

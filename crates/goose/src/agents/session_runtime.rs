@@ -110,6 +110,17 @@ impl SessionRuntime {
             .is_some_and(|connections| connections.contains_key(&connection))
     }
 
+    pub(super) fn connections(&self, session_id: &str) -> Vec<(u64, Attachment)> {
+        self.attachments
+            .lock()
+            .expect("session runtime poisoned")
+            .get(session_id)
+            .into_iter()
+            .flatten()
+            .map(|(connection, attachment)| (*connection, attachment.clone()))
+            .collect()
+    }
+
     pub fn is_open(&self, session_id: &str) -> bool {
         self.attachments
             .lock()

@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use crate::acp::PaneTurnPublisher;
+use crate::acp::{LiveSession, PaneTurnPublisher, StartNewSession};
 use crate::agents::{AgentEvent, StateMachineServices};
 
 /// One tick of an ACP-driven turn, tapped at the ACP handler and replayed to the
@@ -53,7 +53,9 @@ pub struct LiveRun {
 #[derive(Clone)]
 pub struct LiveRunLink {
     /// The session the run is driving, so a client can find it to attach to.
-    pub session_id: String,
+    pub session: Arc<LiveSession>,
+    /// What `/clear` does to it.
+    pub start_new_session: StartNewSession,
     /// Where connections tap the turns they serve, for the pane to render.
     pub turn_tap: AcpTurnTap,
     /// Where the pane publishes the turns its human types, which connections

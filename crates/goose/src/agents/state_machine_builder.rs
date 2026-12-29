@@ -225,11 +225,7 @@ pub(crate) fn build_state_machine(
         Arc::new(StopHookOperation::new(hook_manager, stop_hook_block_cap)),
         Arc::new(ExitOnErrorOperation),
         Arc::new(MaxTurnsOperation::new(max_turns)),
-        Arc::new(StatusOperation::new(
-            provider.clone(),
-            model_config.clone(),
-            Arc::clone(&services),
-        )),
+        Arc::new(StatusOperation::new(provider.clone(), model_config.clone())),
     ]);
     operations.extend(extra_operations);
     let request_preparer = GooseInferenceRequestPreparer {

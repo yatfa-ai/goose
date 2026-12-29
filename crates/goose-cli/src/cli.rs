@@ -464,22 +464,16 @@ async fn get_or_create_session_id(
 
         let has_user_provided_name = id.name.is_some();
         let name = id.name.unwrap_or_else(|| "CLI Session".to_string());
-        let session = session_manager
-            .create_session(
-                std::env::current_dir()?,
-                name.clone(),
-                SessionType::User,
-                goose_mode,
-            )
-            .await?;
-
-        if has_user_provided_name {
+        let working_dir = std::env::current_dir()?;
+        let session = if has_user_provided_name {
             session_manager
-                .update(&session.id)
-                .user_provided_name(name)
-                .apply()
-                .await?;
-        }
+                .create_named_session(working_dir, name, SessionType::User, goose_mode)
+                .await?
+        } else {
+            session_manager
+                .create_session(working_dir, name, SessionType::User, goose_mode)
+                .await?
+        };
 
         return Ok(Some(session.id));
     };

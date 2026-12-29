@@ -334,9 +334,10 @@ async fn state_machine_confirmation_through_agent_resumes_tool_call() -> Result<
         .iter()
         .all(|context| { context.working_dir.as_deref() == Some(temp_dir.path()) }));
     assert_eq!(api.call_count(), 2);
-    let calls = api.calls();
     assert!(
-        calls[0].session_id().is_some() && calls[0].session_id() == calls[1].session_id(),
+        api.calls()
+            .iter()
+            .all(|call| call.session_id() == Some(session_config.id.as_str())),
         "initial and resumed provider requests must retain the session context"
     );
 

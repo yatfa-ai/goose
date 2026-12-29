@@ -2362,6 +2362,15 @@ impl AcpConnection {
     ) -> Result<PromptResponse, agent_client_protocol::Error> {
         // The ACP session_id IS the thread ID.
         let session_id = args.session_id.0.to_string();
+        if let Some(live_run) = &self.live_run {
+            // Work sent to a cleared session would run in the old conversation, unseen.
+            if live_run.session.is_replaced(&session_id) {
+                return Err(agent_client_protocol::Error::invalid_params().data(format!(
+                    "session {session_id} was cleared; the live session is {}",
+                    live_run.session.id()
+                )));
+            }
+        }
 
         let run_id = format!("run_{}", Uuid::new_v4());
         let cancel_token = CancellationToken::new();
@@ -2406,6 +2415,14 @@ impl AcpConnection {
             text: user_message.as_concat_text(),
         });
         self.publish_socket_turn(&session_id, &user_message);
+        if let Some(live_run) = self.live_run.as_ref().filter(|live_run| {
+            live_run.session.id() == session_id && user_message.as_concat_text().trim() == "/clear"
+        }) {
+            let started = (live_run.start_new_session)().await;
+            self.clear_active_run(&session_id, &run_id).await;
+            Self::send_active_run_update(cx, &args.session_id, None)?;
+            return self.finish_live_clear(cx, &args.session_id, started);
+        }
         // Without a valid client traceparent, start a new trace instead of adopting the
         // ambient span, which every prompt on the connection shares. The client's trace
         // context must stay attached while the turn's spans and tool calls are polled.
@@ -2476,6 +2493,47 @@ impl AcpConnection {
             response = response.usage(usage);
         }
         Ok(response)
+    }
+
+    /// The client is told which session to use from now on in `_meta.sessionId`.
+    fn finish_live_clear(
+        &self,
+        cx: &ConnectionTo<Client>,
+        cleared: &SessionId,
+        started: anyhow::Result<String>,
+    ) -> Result<PromptResponse, agent_client_protocol::Error> {
+        let session_id = cleared.0.to_string();
+        let new_session_id = match started {
+            Ok(id) => id,
+            Err(error) => {
+                self.tap_turn_event(AcpTurnEvent::TurnFailed {
+                    session_id,
+                    error: error.to_string(),
+                });
+                return Err(agent_client_protocol::Error::internal_error()
+                    .data(format!("Failed to start a new session: {error}")));
+            }
+        };
+        let reply = Message::assistant().with_text("Conversation cleared");
+        for update in crate::acp::pane_turn::pane_turn_updates(
+            &crate::agents::AgentEvent::Message(reply),
+            &mut HashMap::new(),
+        ) {
+            cx.send_notification(crate::acp::pane_turn::pane_turn_notification(
+                &session_id,
+                update,
+            ))?;
+        }
+        self.tap_turn_event(AcpTurnEvent::StreamEvent(Box::new(
+            crate::agents::AgentEvent::Message(
+                Message::assistant()
+                    .with_text(format!("Started a new session · {new_session_id}\n")),
+            ),
+        )));
+        self.tap_turn_event(AcpTurnEvent::TurnDone { session_id });
+        let mut meta = serde_json::Map::new();
+        meta.insert("sessionId".to_string(), new_session_id.into());
+        Ok(PromptResponse::new(StopReason::EndTurn).meta(meta))
     }
 
     async fn on_steer_session(

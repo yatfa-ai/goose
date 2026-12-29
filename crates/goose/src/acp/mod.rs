@@ -1,5 +1,6 @@
 mod common;
 mod handoff;
+mod live_session;
 #[cfg(feature = "acp-http")]
 mod mcp_app_proxy;
 pub mod pane_turn;
@@ -14,6 +15,7 @@ pub mod turn_event;
 
 pub use common::{map_permission_response, PermissionDecision};
 pub use goose_acp_types::{custom_notifications, custom_requests};
+pub use live_session::{LiveSession, StartNewSession};
 pub use pane_turn::{PaneTurnEvent, PaneTurnPublisher};
 pub use provider::{
     extension_configs_to_mcp_servers, AcpProvider, AcpProviderConfig, ACP_CURRENT_MODEL,

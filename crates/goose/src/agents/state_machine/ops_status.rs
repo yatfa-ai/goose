@@ -9,36 +9,24 @@ use crate::agents::state_machine::{
     messages_since_kickoff, yielded_with, Command, ConversationEffect, Emitter, GooseEffect,
     Operation, OperationResult,
 };
-use crate::agents::StateMachineServices;
 use crate::conversation::message::Message;
 use crate::conversation::Conversation;
-use crate::session::{Session, SpendName, TodoState};
+use crate::session::Session;
 
 pub struct StatusOperation {
     provider: Arc<dyn Provider>,
     model_config: ModelConfig,
-    services: Arc<StateMachineServices>,
 }
 
 impl StatusOperation {
-    pub fn new(
-        provider: Arc<dyn Provider>,
-        model_config: ModelConfig,
-        services: Arc<StateMachineServices>,
-    ) -> Self {
+    pub fn new(provider: Arc<dyn Provider>, model_config: ModelConfig) -> Self {
         Self {
             provider,
             model_config,
-            services,
         }
     }
 
-    async fn clear(
-        &self,
-        session: &Session,
-        conversation: &Conversation,
-        emit: &Emitter,
-    ) -> Result<OperationResult<GooseEffect>> {
+    fn clear(conversation: &Conversation, emit: &Emitter) -> Result<OperationResult<GooseEffect>> {
         let command = messages_since_kickoff(conversation)?
             .first()
             .cloned()
@@ -47,18 +35,10 @@ impl StatusOperation {
         let response = Message::assistant()
             .with_text("Conversation cleared")
             .with_visibility(true, false);
-        self.services
-            .extension_manager
-            .refresh_tools(&session.id)
-            .await;
         let command = emit.message(command);
         let response = emit.message(response);
         yielded_with([
             Conversation::default().into(),
-            // The todo lives on the session, not in the conversation, so it would
-            // otherwise keep steering every later turn.
-            GooseEffect::extension_state(&TodoState::new(String::new()))?,
-            GooseEffect::extension_state(&SpendName::after_clear(session))?,
             command.into(),
             response.into(),
         ])
@@ -144,7 +124,7 @@ impl Operation<Session, GooseEffect> for StatusOperation {
             commands.push(Command::new(
                 "clear",
                 "Clear the conversation history",
-                move |call| Box::pin(self.clear(call.session, call.conversation, call.emit)),
+                |call| Box::pin(async move { Self::clear(call.conversation, call.emit) }),
             ));
         }
         Ok(commands)
