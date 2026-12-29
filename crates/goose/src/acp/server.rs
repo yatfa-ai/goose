@@ -2372,10 +2372,19 @@ impl AcpConnection {
             }
         }
 
+        self.open_session(&session_id).await?;
+        if let Some(live_run) = &self.live_run {
+            let command = Self::convert_acp_prompt_to_message(&args.prompt);
+            if live_run.session.id() == session_id && command.as_concat_text().trim() == "/clear" {
+                return self
+                    .on_live_clear(cx, live_run, &args.session_id, command)
+                    .await;
+            }
+        }
+
         let run_id = format!("run_{}", Uuid::new_v4());
         let cancel_token = CancellationToken::new();
 
-        self.open_session(&session_id).await?;
         self.start_active_run(&session_id, run_id.clone(), cancel_token.clone())
             .await?;
 
@@ -2415,14 +2424,6 @@ impl AcpConnection {
             text: user_message.as_concat_text(),
         });
         self.publish_socket_turn(&session_id, &user_message);
-        if let Some(live_run) = self.live_run.as_ref().filter(|live_run| {
-            live_run.session.id() == session_id && user_message.as_concat_text().trim() == "/clear"
-        }) {
-            let started = (live_run.start_new_session)().await;
-            self.clear_active_run(&session_id, &run_id).await;
-            Self::send_active_run_update(cx, &args.session_id, None)?;
-            return self.finish_live_clear(cx, &args.session_id, started);
-        }
         // Without a valid client traceparent, start a new trace instead of adopting the
         // ambient span, which every prompt on the connection shares. The client's trace
         // context must stay attached while the turn's spans and tool calls are polled.
@@ -2495,14 +2496,23 @@ impl AcpConnection {
         Ok(response)
     }
 
-    /// The client is told which session to use from now on in `_meta.sessionId`.
-    fn finish_live_clear(
+    /// Runs outside an active run, so that a message sent meanwhile cannot be steered
+    /// into the session that is going away. The client is told which session to use from
+    /// now on in `_meta.sessionId`.
+    async fn on_live_clear(
         &self,
         cx: &ConnectionTo<Client>,
+        live_run: &LiveRunLink,
         cleared: &SessionId,
-        started: anyhow::Result<String>,
+        command: Message,
     ) -> Result<PromptResponse, agent_client_protocol::Error> {
         let session_id = cleared.0.to_string();
+        self.tap_turn_event(AcpTurnEvent::PromptReceived {
+            session_id: session_id.clone(),
+            text: command.as_concat_text(),
+        });
+        self.publish_socket_turn(&session_id, &command);
+        let started = (live_run.start_new_session)().await;
         let new_session_id = match started {
             Ok(id) => id,
             Err(error) => {
