@@ -36,6 +36,36 @@ struct SingleSelect<'a> {
     initial_value: Option<SelectChoice>,
 }
 
+/// Offers Allow and Deny. `None` when the human backs out, or when `closed` resolves
+/// first because the question was answered elsewhere.
+pub async fn choose_permission(
+    closed: impl std::future::Future<Output = ()>,
+) -> anyhow::Result<Option<bool>> {
+    let cancel = CancellationToken::new();
+    let _cancel_on_drop = cancel.clone().drop_guard();
+    let mut task = tokio::task::spawn_blocking({
+        let cancel = cancel.clone();
+        move || {
+            terminal::choose(
+                "Allow this tool call?",
+                &["Allow (1)", "Deny (2)"],
+                1,
+                &['1', '2'],
+                &cancel,
+            )
+        }
+    });
+    let choice = tokio::select! {
+        result = &mut task => result??,
+        _ = closed => {
+            cancel.cancel();
+            task.await??;
+            None
+        }
+    };
+    Ok(choice.map(|index| index == 0))
+}
+
 pub async fn collect_pending_input(
     pending: &PendingElicitation,
     message: String,

@@ -806,6 +806,17 @@ pub(super) fn render_tool_confirmation(
     eprintln!();
 }
 
+/// The question of a turn the pane only mirrors: the editor owns the terminal, so it is
+/// answered on the prompt line rather than from a menu.
+pub(super) fn render_mirrored_tool_confirmation(tool_name: &str, arguments: &JsonObject) {
+    emitln!();
+    emitln!("  {}", style("Tool approval request").bold());
+    for line in format_tool_confirmation(tool_name, arguments).lines() {
+        emitln!("    {}", style(line).dim());
+    }
+    emitln!("  {}", style("Type 1 to allow or 2 to deny.").bold());
+}
+
 fn print_tool_output_line(line: &str) {
     emitln!("    {}", style(sanitize_terminal_line(line)).dim());
 }

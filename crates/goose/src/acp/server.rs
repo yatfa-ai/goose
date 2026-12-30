@@ -1298,8 +1298,8 @@ impl AcpConnection {
     /// Without this a locally-typed turn is invisible to every attached client
     /// (upstream #10130): notifications are sent through the connection serving
     /// a request, and a human typing in the terminal is serving none. The
-    /// forwarder sends notifications and nothing else: the pane owns that turn,
-    /// including its approvals and its persistence.
+    /// forwarder sends notifications and the turn's tool approvals, which either
+    /// side may answer; the pane owns everything else about that turn.
     ///
     /// Only sessions this connection has open are forwarded, so a client is
     /// never told about a session it never asked for.
@@ -1334,6 +1334,13 @@ impl AcpConnection {
                 if !connection.has_session(&event.session_id) {
                     continue;
                 }
+                if let Err(error) = connection.ask_for_pane_turn_permissions(&cx, &event) {
+                    warn!(
+                        ?error,
+                        "Failed to forward a pane turn's question to the client"
+                    );
+                    return;
+                }
                 for update in
                     crate::acp::pane_turn::pane_turn_updates(&event.event, &mut tool_requests)
                 {
@@ -1346,6 +1353,46 @@ impl AcpConnection {
                 }
             }
         });
+    }
+
+    /// A question the pane's turn stops for is asked here too: the first answer wins,
+    /// and the pane closes its own prompt when that answer comes from a client.
+    fn ask_for_pane_turn_permissions(
+        &self,
+        cx: &ConnectionTo<Client>,
+        event: &PaneTurnEvent,
+    ) -> Result<(), agent_client_protocol::Error> {
+        let crate::agents::AgentEvent::Message(message) = event.event.as_ref() else {
+            return Ok(());
+        };
+        for content in &message.content {
+            let MessageContent::ActionRequired(action) = content else {
+                continue;
+            };
+            if let ActionRequiredData::ToolConfirmation {
+                id,
+                tool_name,
+                arguments,
+                prompt,
+            } = &action.data
+            {
+                self.handle_tool_permission_request(
+                    cx,
+                    &SessionId::new(event.session_id.clone()),
+                    PendingToolPermission {
+                        request_id: id.clone(),
+                        tool_name: tool_name.clone(),
+                        arguments: arguments.clone(),
+                        prompt: prompt.clone(),
+                    },
+                    SessionTarget {
+                        session_id: event.session_id.clone(),
+                        cancel_token: None,
+                    },
+                )?;
+            }
+        }
+        Ok(())
     }
 
     /// Duplicate a turn tick onto the pane's mirror channel. Never blocks the
@@ -1655,22 +1702,40 @@ impl AcpConnection {
                 .to_string();
             PermissionOption::new(id.clone(), id, kind)
         }
-        let options = vec![
+        let mut options = vec![
             option(PermissionOptionKind::AllowAlways),
             option(PermissionOptionKind::AllowOnce),
             option(PermissionOptionKind::RejectOnce),
             option(PermissionOptionKind::RejectAlways),
         ];
+        if self
+            .permission_manager()
+            .is_exception_to_allowed(&request.tool_name)
+        {
+            options.retain(|option| {
+                matches!(
+                    option.kind,
+                    PermissionOptionKind::AllowOnce | PermissionOptionKind::RejectOnce
+                )
+            });
+        }
 
         let permission_request =
             RequestPermissionRequest::new(session_id, tool_call_update, options);
         let request_id = request.request_id;
         let services = Arc::clone(&self.services);
+        let answerable_elsewhere = self.live_run.is_some();
 
         cx.send_request(permission_request)
             .on_receiving_result(move |result| async move {
                 let permission = match result {
                     Ok(response) => outcome_to_confirmation(&response.outcome).permission,
+                    // The client went away without deciding: the pane, or the client once
+                    // it is back, still can.
+                    Err(e) if answerable_elsewhere => {
+                        warn!(error = ?e, "permission request got no answer");
+                        return Ok(());
+                    }
                     Err(e) => {
                         error!(error = ?e, "permission request failed");
                         Permission::Cancel
@@ -1681,6 +1746,11 @@ impl AcpConnection {
                     .submit_tool_confirmation(&target.session_id, &request_id, permission)
                     .await
                 {
+                    if answerable_elsewhere
+                        && !services.awaits_tool_confirmation(&target.session_id, &request_id)
+                    {
+                        return Ok(());
+                    }
                     error!(
                         session_id = %target.session_id,
                         request_id = %request_id,

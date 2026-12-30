@@ -281,6 +281,7 @@ pub struct CliSession {
     /// Shared with the run-side ACP server, whose clients can replace the session.
     /// `None` without serve-on-run.
     live: Option<Arc<goose::acp::LiveSession>>,
+    mirrored_questions: acp_mirror::MirroredQuestions,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -366,6 +367,7 @@ impl CliSession {
             extension_loading,
             loading_announced: false,
             acp_turn_rx: None,
+            mirrored_questions: Default::default(),
             pane_turns: None,
             live: None,
         }
@@ -712,7 +714,12 @@ impl CliSession {
         history_manager.load(&mut editor);
 
         if let Some(turns) = self.acp_turn_rx.take() {
-            acp_mirror::spawn(turns, editor.create_external_printer().ok(), self.debug);
+            acp_mirror::spawn(
+                turns,
+                editor.create_external_printer().ok(),
+                Arc::clone(&self.mirrored_questions),
+                self.debug,
+            );
         }
 
         loop {
@@ -898,6 +905,9 @@ impl CliSession {
         history: &HistoryManager,
         editor: &mut rustyline::Editor<GooseCompleter, rustyline::history::DefaultHistory>,
     ) -> Result<()> {
+        if self.answer_mirrored_question(content).await? {
+            return Ok(());
+        }
         history.save(editor);
         self.push_message(Message::user().with_text(content));
 
@@ -915,6 +925,69 @@ impl CliSession {
         let elapsed_str = format_elapsed_time(elapsed);
         println!("{}", console::style(format!("  ⏱ {}", elapsed_str)).dim());
         Ok(())
+    }
+
+    /// Whether `content` answered a question a mirrored turn is waiting on.
+    async fn answer_mirrored_question(&self, content: &str) -> Result<bool> {
+        let permission = match content.trim() {
+            "1" => Permission::AllowOnce,
+            "2" => Permission::DenyOnce,
+            _ => return Ok(false),
+        };
+        let question = {
+            let mut questions = self.mirrored_questions.lock().unwrap();
+            questions.retain(|id| self.services.awaits_tool_confirmation(&self.session_id, id));
+            questions.first().cloned()
+        };
+        let Some(id) = question else {
+            return Ok(false);
+        };
+        let answered = self
+            .services
+            .submit_tool_confirmation(&self.session_id, &id, permission)
+            .await;
+        if answered.is_err()
+            && self
+                .services
+                .awaits_tool_confirmation(&self.session_id, &id)
+        {
+            answered?;
+        }
+        Ok(true)
+    }
+
+    /// Asks in the pane while attached clients are asked too. `None` when one of them
+    /// answered first.
+    async fn ask_alongside_clients(
+        &self,
+        request: &ToolConfirmationRequest,
+    ) -> Result<Option<Permission>> {
+        output::hide_thinking();
+        output::emit_attention_bell();
+        output::render_tool_confirmation(
+            &request.tool_name,
+            &request.arguments,
+            request.prompt.as_deref(),
+        );
+        let answered = self
+            .services
+            .tool_confirmation_answered(&self.session_id, &request.id);
+        let choice = elicitation::choose_permission(async {
+            let _ = answered.await;
+        })
+        .await?;
+        if !self
+            .services
+            .awaits_tool_confirmation(&self.session_id, &request.id)
+        {
+            output::render_text("Answered elsewhere.", Some(Color::Yellow), true);
+            return Ok(None);
+        }
+        Ok(Some(match choice {
+            Some(true) => Permission::AllowOnce,
+            Some(false) => Permission::DenyOnce,
+            None => Permission::Cancel,
+        }))
     }
 
     fn handle_toggle_theme(&self) {
@@ -1452,8 +1525,15 @@ impl CliSession {
                                         ProgramStatus::Blocked(BlockedKind::Permission),
                                         Some(&confirmation_request.tool_name),
                                     );
-                                    let permission = prompt_tool_confirmation(&confirmation_request)?;
+                                    let permission = if self.live.is_some() {
+                                        self.ask_alongside_clients(&confirmation_request).await?
+                                    } else {
+                                        Some(prompt_tool_confirmation(&confirmation_request)?)
+                                    };
                                     program_status::report(ProgramStatus::Working, None);
+                                    let Some(permission) = permission else {
+                                        continue;
+                                    };
                                     permission
                                 } else {
                                     // Non-interactive/headless mode: refuse to run in
@@ -1480,13 +1560,21 @@ impl CliSession {
                                 if cancelled_by_user {
                                     output::render_text("Tool call cancelled. Returning to chat...", Some(Color::Yellow), true);
                                 }
-                                self.services
+                                let submitted = self.services
                                     .submit_tool_confirmation(
                                         &self.session_id,
                                         &confirmation_request.id,
                                         selected_permission,
                                     )
-                                    .await?;
+                                    .await;
+                                let answered_elsewhere = self.live.is_some()
+                                    && !self.services.awaits_tool_confirmation(
+                                        &self.session_id,
+                                        &confirmation_request.id,
+                                    );
+                                if !answered_elsewhere {
+                                    submitted?;
+                                }
                                 if cancelled_by_user {
                                     cancel_token_clone.cancel();
                                     drain_stopped_run(&mut stream, &mut self.messages, &mut last_usage).await;

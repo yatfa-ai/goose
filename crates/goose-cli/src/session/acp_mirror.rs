@@ -27,9 +27,13 @@ use goose::agents::AgentEvent;
 use goose::output_token_limit::OutputTokenLimitTracker;
 use rustyline::ExternalPrinter;
 use std::io::Write;
+use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc::UnboundedReceiver;
 
-use super::{handle_mcp_notification, output, streaming_buffer};
+use super::{find_tool_confirmation, handle_mcp_notification, output, streaming_buffer};
+
+/// Ids of the approval requests mirrored turns have shown, oldest first.
+pub type MirroredQuestions = Arc<Mutex<Vec<String>>>;
 
 /// Drain the turn mirror on a dedicated thread, printing through `printer`.
 ///
@@ -40,8 +44,12 @@ use super::{handle_mcp_notification, output, streaming_buffer};
 ///
 /// `printer` is `None` when stdio is not a terminal, where there is no line
 /// editor to collide with and the mirror can write straight to stdout.
-pub fn spawn<P>(mut events: UnboundedReceiver<AcpTurnEvent>, mut printer: Option<P>, debug: bool)
-where
+pub fn spawn<P>(
+    mut events: UnboundedReceiver<AcpTurnEvent>,
+    mut printer: Option<P>,
+    questions: MirroredQuestions,
+    debug: bool,
+) where
     P: ExternalPrinter + Send + 'static,
 {
     std::thread::spawn(move || {
@@ -81,6 +89,7 @@ where
             let (rendered, _) = output::capture(|| {
                 render(
                     event,
+                    &questions,
                     &mut markdown_buffer,
                     &mut progress_bars,
                     &mut thinking_header_shown,
@@ -151,6 +160,7 @@ impl LineCoalescer {
 /// watching the pane. Attribution has to arrive with the prompt or not at all.
 fn render(
     event: AcpTurnEvent,
+    questions: &MirroredQuestions,
     markdown_buffer: &mut streaming_buffer::MarkdownBuffer,
     progress_bars: &mut output::McpSpinners,
     thinking_header_shown: &mut bool,
@@ -170,6 +180,15 @@ fn render(
         }
         AcpTurnEvent::StreamEvent(tick) => match *tick {
             AgentEvent::Message(message) => {
+                if let Some(request) = find_tool_confirmation(&message) {
+                    output::flush_markdown_buffer_current_theme(markdown_buffer);
+                    output::render_mirrored_tool_confirmation(
+                        &request.tool_name,
+                        &request.arguments,
+                    );
+                    questions.lock().unwrap().push(request.id);
+                    return;
+                }
                 output::render_message_streaming(
                     &message,
                     markdown_buffer,

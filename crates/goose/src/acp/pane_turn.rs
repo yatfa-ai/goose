@@ -15,11 +15,11 @@
 //! well as the answer.
 //!
 //! DELIBERATELY NOTIFICATION-ONLY. The translation below produces
-//! `SessionUpdate`s and nothing else: it registers no pending permission, mints
-//! no run id, and touches no session state. The pane owns that turn — it is
-//! already prompting its human for approvals and already persisting the
-//! conversation — so a forwarder that did any of it would be a second owner
-//! racing the first.
+//! `SessionUpdate`s and nothing else: it mints no run id and touches no session
+//! state. The pane owns that turn and is already persisting the conversation, so
+//! a forwarder that did any of it would be a second owner racing the first. The
+//! one thing a client may do for a pane turn is answer its tool approvals; the
+//! server asks for those separately, and the first answer wins.
 
 use std::sync::Arc;
 

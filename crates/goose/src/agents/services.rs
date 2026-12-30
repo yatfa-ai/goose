@@ -10,7 +10,9 @@ use oi_kit_agent::steer::SteerQueue;
 use tracing_futures::Instrument;
 
 use super::gen_ai_telemetry;
-use super::tool_confirmation_coordinator::{ActiveTurnGuard, ConfirmationAnswer};
+use super::tool_confirmation_coordinator::{
+    ActiveTurnGuard, ConfirmationAnswer, SessionToolConfirmationState,
+};
 use crate::action_required_manager::ElicitationOutcome;
 use crate::agents::extension::{ExtensionConfig, ExtensionError, ExtensionResult};
 use crate::agents::extension_manager::{
@@ -908,6 +910,38 @@ impl StateMachineServices {
         Err(anyhow!(
             "unknown or stale tool confirmation request {request_id} for session {session_id}"
         ))
+    }
+
+    pub(crate) fn has_active_turn(&self, session_id: &str) -> bool {
+        self.runtime.confirmations.has_active_turn(session_id)
+    }
+
+    fn tool_confirmation(
+        &self,
+        session_id: &str,
+        request_id: &str,
+    ) -> Result<(Arc<SessionToolConfirmationState>, String)> {
+        let (session_id, request_id) = self
+            .session_manager
+            .action_required()
+            .answered_request(session_id, request_id)?;
+        Ok((self.runtime.confirmations.session(&session_id), request_id))
+    }
+
+    pub fn awaits_tool_confirmation(&self, session_id: &str, request_id: &str) -> bool {
+        self.tool_confirmation(session_id, request_id)
+            .is_ok_and(|(state, request_id)| state.is_unanswered(&request_id))
+    }
+
+    /// Resolves once the request is answered, whoever answered it.
+    pub async fn tool_confirmation_answered(
+        &self,
+        session_id: &str,
+        request_id: &str,
+    ) -> Result<()> {
+        let (state, request_id) = self.tool_confirmation(session_id, request_id)?;
+        state.wait_until_answered(&request_id).await;
+        Ok(())
     }
 
     async fn try_route_tool_confirmation_to_provider(

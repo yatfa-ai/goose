@@ -59,6 +59,23 @@ one. The `session/prompt` response carries the new id in `_meta.sessionId`, `ses
 `_meta.live` to it, and a prompt sent to the old id is refused. A client that cached the session id
 has to follow. While a turn is running, `/clear` is refused.
 
+**6. Tool approvals are asked at every door.** With the socket on, a tool that needs approval is
+asked about in the pane and to every attached client, whoever started the turn. The first answer
+decides; the other prompt closes and the turn goes on. A client that disconnects without answering
+decides nothing, and an open question is sent again on `session/load`. There is no timeout.
+
+`permission.yaml` also accepts `"*"` in `always_allow`, meaning every tool not named in another list:
+
+```yaml
+user:
+  always_allow: ["*"]
+  ask_before: [some-extension__some_tool]
+  never_allow: []
+```
+
+This applies in `approve` mode; `auto` still never asks. A tool named in `ask_before` next to `"*"`
+is offered only "allow once" and "reject once", because "always" would remove the exception for good.
+
 ## What you get with which subset
 
 | Have | A program can | A human attached to the pane sees |

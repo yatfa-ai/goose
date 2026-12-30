@@ -120,11 +120,34 @@ impl SessionToolConfirmationState {
         }
     }
 
+    pub(super) fn is_unanswered(&self, request_id: &str) -> bool {
+        matches!(
+            self.confirmations
+                .lock()
+                .expect("tool confirmation state unavailable")
+                .get(request_id),
+            Some(None)
+        )
+    }
+
+    pub(super) async fn wait_until_answered(&self, request_id: &str) {
+        loop {
+            let changed = self.confirmation_answered.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if !self.is_unanswered(request_id) {
+                return;
+            }
+            changed.await;
+        }
+    }
+
     pub(super) fn clear_confirmations(&self) {
         self.confirmations
             .lock()
             .expect("tool confirmation state unavailable")
             .clear();
+        self.confirmation_answered.notify_waiters();
     }
 
     pub(super) fn tool_snapshot(&self) -> Arc<StdMutex<Option<Arc<ToolSnapshot>>>> {

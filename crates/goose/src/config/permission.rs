@@ -42,6 +42,8 @@ pub struct PermissionManager {
 // Constants representing specific permission categories
 const USER_PERMISSION: &str = "user";
 const SMART_APPROVE_PERMISSION: &str = "smart_approve";
+/// In `always_allow`, covers every tool no list names.
+const EVERY_OTHER_TOOL: &str = "*";
 
 impl PermissionManager {
     pub fn new(config_dir: PathBuf) -> Self {
@@ -76,6 +78,13 @@ impl PermissionManager {
     /// Retrieves the user permission level for a specific tool.
     pub fn get_user_permission(&self, principal_name: &str) -> Option<PermissionLevel> {
         self.get_permission(USER_PERMISSION, principal_name)
+    }
+
+    /// Whether this tool is one of the few singled out from "allow everything else".
+    /// A lasting answer would silently undo that choice, so it must not be offered.
+    pub fn is_exception_to_allowed(&self, tool_name: &str) -> bool {
+        self.get_user_permission(EVERY_OTHER_TOOL) == Some(PermissionLevel::AlwaysAllow)
+            && self.get_user_permission(tool_name) == Some(PermissionLevel::AskBefore)
     }
 
     /// Retrieves the smart approve permission level for a specific tool.
@@ -151,6 +160,12 @@ impl PermissionManager {
                 .contains(&principal_name.to_string())
             {
                 return Some(PermissionLevel::AskBefore);
+            } else if permission_config
+                .always_allow
+                .iter()
+                .any(|tool| tool == EVERY_OTHER_TOOL)
+            {
+                return Some(PermissionLevel::AlwaysAllow);
             }
         }
         None // Return None if no matching permission level is found

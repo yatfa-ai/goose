@@ -448,7 +448,16 @@ impl AcpConnection {
 
         let is_subagent = session.session_type == SessionType::SubAgent;
         let already_running = self.runs().agent_run_id(&session_id_str).is_some();
-        if awaiting_confirmation && !is_subagent && !already_running {
+        let turn_under_way =
+            self.live_run.is_some() && self.services.has_active_turn(&session_id_str);
+        if turn_under_way {
+            self.resend_pending_tool_permissions(
+                cx,
+                &session_id_str,
+                &pending_confirmations,
+                None,
+            )?;
+        } else if awaiting_confirmation && !is_subagent && !already_running {
             self.start_resumed_state_machine_turn(cx, &session_id_str, &pending_confirmations)
                 .await?;
         }
