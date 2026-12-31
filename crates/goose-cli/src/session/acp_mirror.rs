@@ -32,7 +32,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::{find_tool_confirmation, handle_mcp_notification, output, streaming_buffer};
 
-/// Ids of the approval requests mirrored turns have shown, oldest first.
+/// Ids of the approval requests the current mirrored turn has shown, oldest first.
 pub type MirroredQuestions = Arc<Mutex<Vec<String>>>;
 
 /// Drain the turn mirror on a dedicated thread, printing through `printer`.
@@ -211,9 +211,11 @@ fn render(
             _ => {}
         },
         AcpTurnEvent::TurnDone { .. } => {
+            questions.lock().unwrap().clear();
             output::flush_markdown_buffer_current_theme(markdown_buffer);
         }
         AcpTurnEvent::TurnFailed { error, .. } => {
+            questions.lock().unwrap().clear();
             output::flush_markdown_buffer_current_theme(markdown_buffer);
             output::render_error(&format!("ACP turn ended: {error}"));
         }

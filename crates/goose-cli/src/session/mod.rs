@@ -909,6 +909,15 @@ impl CliSession {
             return Ok(());
         }
         history.save(editor);
+        // The turn of an attached client is running: join it, a session has one at a time.
+        if self.live.is_some()
+            && self
+                .services
+                .steer_active_turn(&self.session_id, Message::user().with_text(content))
+                .await?
+        {
+            return Ok(());
+        }
         self.push_message(Message::user().with_text(content));
 
         let _provider = self.services.provider(&self.session_id).await?;
@@ -927,20 +936,27 @@ impl CliSession {
         Ok(())
     }
 
-    /// Whether `content` answered a question a mirrored turn is waiting on.
+    /// Whether `content` answered a question of a mirrored turn, in time or just after
+    /// a client did.
     async fn answer_mirrored_question(&self, content: &str) -> Result<bool> {
         let permission = match content.trim() {
             "1" => Permission::AllowOnce,
             "2" => Permission::DenyOnce,
             _ => return Ok(false),
         };
-        let question = {
+        let (question, answered_elsewhere) = {
             let mut questions = self.mirrored_questions.lock().unwrap();
+            let shown = questions.len();
             questions.retain(|id| self.services.awaits_tool_confirmation(&self.session_id, id));
-            questions.first().cloned()
+            let answered_elsewhere = questions.len() < shown;
+            let question = (!questions.is_empty()).then(|| questions.remove(0));
+            (question, answered_elsewhere)
         };
         let Some(id) = question else {
-            return Ok(false);
+            if answered_elsewhere {
+                output::render_text("Answered elsewhere.", Some(Color::Yellow), true);
+            }
+            return Ok(answered_elsewhere);
         };
         let answered = self
             .services
@@ -1485,14 +1501,25 @@ impl CliSession {
         let _drop_handle = AbortOnDropHandle::new(handle);
 
         program_status::report(ProgramStatus::Working, None);
-        let mut stream = self
+        let mut stream = match self
             .services
             .reply(
                 user_message.clone(),
                 session_config.clone(),
                 Some(cancel_token.clone()),
             )
-            .await?;
+            .await
+        {
+            Ok(stream) => stream,
+            // Attached clients are still using this process.
+            Err(error) if self.live.is_some() => {
+                output::hide_thinking();
+                output::render_error(&error.to_string());
+                self.messages.pop();
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
 
         let mut progress_bars = output::McpSpinners::new();
         let cancel_token_clone = cancel_token.clone();

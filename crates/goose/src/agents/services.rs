@@ -625,6 +625,15 @@ impl StateMachineServices {
         Ok(())
     }
 
+    /// Adds the message to the turn the session is in. `false` when it is in none.
+    pub async fn steer_active_turn(&self, session_id: &str, message: Message) -> Result<bool> {
+        if !self.has_active_turn(session_id) {
+            return Ok(false);
+        }
+        self.steer(session_id, message).await?;
+        Ok(true)
+    }
+
     pub fn discard_pending_steers(&self, session_id: &str) {
         self.runtime.discard_pending_steers(session_id);
     }
